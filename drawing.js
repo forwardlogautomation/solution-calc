@@ -11,9 +11,11 @@ function drawWorkerSrc() {
     'var r=JSON.parse(py.globals.get("run")(e.data.job,e.data.v,say));if(!r.ok){postMessage({problem:r.msg});return}' +
     'var b=py.FS.readFile("/draw/out.dxf");postMessage({dxf:b.buffer,sum:r.sum},[b.buffer])}catch(x){postMessage({error:String(x&&x.message||x)})}}';
 }
+var _drawFiles = null;
+function drawGetFiles() { if (!_drawFiles) { _drawFiles = drawFiles(); _drawFiles.catch(function () { _drawFiles = null; }); } return _drawFiles; }      // loaded once, used by the layout screen and the drawing engine
 function drawStart(onStep) {
   if (_dwReady) { _dw.step = onStep; return _dwReady; }
-  _dwReady = drawFiles().then(function (files) {
+  _dwReady = drawGetFiles().then(function (files) {
     return new Promise(function (res, rej) {
       _dw = new Worker(URL.createObjectURL(new Blob([drawWorkerSrc()], { type: 'text/javascript' }))); _dw.step = onStep;
       _dw.onmessage = function (e) { var d = e.data; if (d.step) _dw.step(d.step); else if (d.ready) res(); else { console.error(d.error); rej(new Error('The drawing engine could not start. Check your internet connection and try again.')); }; };
@@ -36,21 +38,19 @@ function drawRun(job, v, onStep) {
   });
 }
 function safeName(s) { return String(s || '').toUpperCase().replace(/[^A-Z0-9._-]+/g, '_').replace(/^_+|_+$/g, ''); }
-function openDrawing() {
-  var miss = SC.missing(S.code, S.inputs);
-  if (miss.length || !S.v) { var e1 = $$('input.need')[0]; if (e1) e1.focus(); toast('Fill in ' + (miss.join(', ') || 'the inputs') + ' first', true); return; }
+function openDrawing(lay, warnings) {                 // lay = result of the layout screen (layout.js)
   var v = S.v, last = {}; try { last = JSON.parse(ls(K + 'draw') || '{}') || {}; } catch (e) { }
   var d = new Date(), p2 = function (x) { return String(x).padStart(2, '0'); }, pr = S.project;
   var num = function (id, label, val, min) { return '<div><label for="' + id + '">' + label + '</label><input id="' + id + '" inputmode="numeric" data-min="' + min + '" data-label="' + label + '" value="' + val + '"></div>'; };
   var txt = function (id, label, val, ph) { return '<div><label for="' + id + '">' + label + '</label><input id="' + id + '" maxlength="60" value="' + esc(val || '') + '" placeholder="' + esc(ph || '') + '"></div>'; };
-  var free = Math.max(0, v.spaceW - (2 + 2 * v.doubleRows) * v.rackW - v.aisles * v.aisleWidth);
+  var many = function (n, a) { return n + ' ' + a + (n === 1 ? '' : 's'); };
   var o = openSheet('<h3>Create drawing</h3><div class="sub"><b>' + esc(S.inputs.robotType) + '</b> · ' + fmtNum(v.levels) + ' levels · ' + fmtNum(v.racksPerRow) + ' bays · rack height ' + fmtNum(v.rackHeight) + ' mm</div>' +
     '<div class="row">' + txt('dw_id', 'Drawing ID *', '', 'P260001-A-V1') + txt('dw_date', 'Date', p2(d.getDate()) + '-' + p2(d.getMonth() + 1) + '-' + d.getFullYear()) + '</div>' +
     txt('dw_pj', 'Project text *', pr ? 'AIRROB_' + String(pr.client || pr.name).toUpperCase() + (pr.site ? '_' + String(pr.site).toUpperCase() : '') : '', 'AIRROB_CLIENT_POSTCODE') +
-    '<div class="row">' + num('dw_top', 'Top track level', v.levels, 2) + num('dw_wall', 'Rack to wall (mm)', Math.min(450, free), 0) + '</div>' +
-    '<div class="row">' + num('dw_fb', 'Floorbots', last.fb || 1, 0) + num('dw_ch', 'Charging stations', last.ch || 1, 0) + num('dw_ws', 'Workstations', last.ws || 1, 0) + '</div>' +
+    '<div class="row">' + num('dw_top', 'Top track level', v.levels, 2) + num('dw_fb', 'Floorbots', last.fb || 1, 0) + '</div>' +
     '<div class="row">' + txt('dw_ds', 'Designed by', last.ds) + txt('dw_ck', 'Checked by', last.ck) + '</div>' + txt('dw_ct', 'Contact person', last.ct, 'NAME +60 12-345 6789') +
-    '<div class="hint">' + fmtNum(free) + ' mm is free for the workstation and floorbots. For more, raise the width setback in the calc.</div>' +
+    '<div class="hint">From the layout: ' + many(lay.workstations, 'workstation') + ', ' + many(lay.chargers, 'charging station') + (warnings ? '. ' + many(warnings, 'warning') + ' in the layout.' : '.') + '</div>' +
+    '<label style="display:flex;gap:9px;align-items:center;font-size:13.5px;color:var(--ink);cursor:pointer"><input type="checkbox" id="dw_wd" style="width:20px;height:20px;flex:none"> Also show the workstation distances on the drawing</label>' +
     '<p class="muted" id="dw_st" role="status" style="min-height:20px;margin:12px 0 0;font-weight:600"></p>' +
     '<div class="btns"><button class="btn sec" id="cx" type="button">Close</button><button class="btn" id="go" type="button">Create DXF</button></div>');
   $('#cx', o).onclick = o.close;
@@ -62,9 +62,8 @@ function openDrawing() {
     if (bad) { bad.focus(); toast(bad.dataset.label + ': enter a whole number, ' + bad.dataset.min + ' or more', true); return; }
     var n = function (id) { return Number(g(id).replace(/,/g, '')); };
     if (n('dw_top') > v.levels) { $('#dw_top', o).focus(); toast('Top track level can be at most ' + v.levels, true); return; }
-    if (n('dw_wall') > free) { $('#dw_wall', o).focus(); toast('Rack to wall can be at most ' + free + ' mm here', true); return; }
-    ls(K + 'draw', JSON.stringify({ fb: n('dw_fb'), ch: n('dw_ch'), ws: n('dw_ws'), ds: g('dw_ds'), ck: g('dw_ck'), ct: g('dw_ct') }));
-    var job = { calc: S.inputs, pro: S.inputs.robotType === 'AIRROB PRO', topTrackLevel: n('dw_top'), rackToWall: n('dw_wall'), floorbots: n('dw_fb'), chargers: n('dw_ch'), workstations: n('dw_ws'), id: g('dw_id'), project: g('dw_pj'), date: g('dw_date'), designer: g('dw_ds'), checker: g('dw_ck'), contact: g('dw_ct') };
+    ls(K + 'draw', JSON.stringify({ fb: n('dw_fb'), ds: g('dw_ds'), ck: g('dw_ck'), ct: g('dw_ct') }));
+    var job = { calc: S.inputs, pro: S.inputs.robotType === 'AIRROB PRO', topTrackLevel: n('dw_top'), rackToWall: lay.rackToWall, rackX: lay.rackX, items: lay.items, wsDims: $('#dw_wd', o).checked, carpets: lay.carpets, floorbots: n('dw_fb'), chargers: lay.chargers, workstations: lay.workstations, id: g('dw_id'), project: g('dw_pj'), date: g('dw_date'), designer: g('dw_ds'), checker: g('dw_ck'), contact: g('dw_ct') };
     var b = this, st = $('#dw_st', o), t0 = Date.now(), msg = 'Starting', tick = setInterval(show, 500);
     function show() { st.textContent = msg + '… ' + Math.round((Date.now() - t0) / 1000) + ' s'; }
     b.disabled = true; b.textContent = 'Working…'; show();
@@ -79,7 +78,7 @@ function openDrawing() {
 }
 
 /* Program files come from this site; the company frame and the AIRROB shapes come from Drive, after sign-in. */
-var DRAW_V = '1', DRAW_CODE = ['maker.py', 'library.py', 'dynblock.py', 'assoc.py', 'rules.py', 'flcad.py', 'ezdxf.whl'];
+var DRAW_V = '2', DRAW_CODE = ['maker.py', 'library.py', 'dynblock.py', 'assoc.py', 'rules.py', 'flcad.py', 'ezdxf.whl'];
 function drawFiles() {
   var o = {};
   return Promise.all(DRAW_CODE.map(function (n) {

@@ -787,7 +787,8 @@ function airrobSummary(v, title) {
 }
 
 </script>
-<script src="drawing.js?v=1"></script>
+<script src="layout.js?v=2"></script>
+<script src="drawing.js?v=2"></script>
 <script>
 var EID = qp('e'), PID0 = qp('p'), CODE0 = qp('s');
 var S = { code: '', s: null, inputs: null, base: null, ref: null, project: null, est: null, me: null, built: false, showF: ls(K + 'showf') === '1', refLive: false };
@@ -1065,7 +1066,7 @@ function constList() {
 }
 
 /* ---- actions ---- */
-$('#draw').onclick = openDrawing;
+$('#draw').onclick = openLayout;
 $('#reset').onclick = function () {
   if (!confirm(S.est ? 'Go back to the values saved in v' + S.est.version + '?' : 'Go back to the workbook’s starting values?')) return;
   ls(draftKey(), null); S.inputs = JSON.parse(JSON.stringify(S.base)); build(); header(); recalc();
